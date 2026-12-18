@@ -95,7 +95,7 @@ def main() :
         "2. 웨이퍼 좌표",
         "3. 웨이퍼 두께 분포 (Heatmap)",
         "4. 분산분석(ANOVA)",
-        "5. 설비 재현성 검증 (Cpk)",
+        "5. 설비 재현성 분석",
         "6. 레시피 상관 분석",
         "7. 최소제곱법 (OLS)",
         "8. 시계열 자료",
@@ -227,66 +227,142 @@ def main() :
                    'df1 = 집단 간 자유도, df2 = 집단 내 자유도입니다.')
         st.caption('ΔThickness = 비교 웨이퍼 평균 두께 − 기준 웨이퍼 평균 두께 (Å). '
                    '양수는 증가, 음수는 감소를 의미합니다.')
-                
+    
     elif menu == menus[4]:
-        st.markdown("### Cpk(설비품질지수, Process Capability Index)")
+        st.write("각 Run에서 레시피 설정값과 같은 시점의 FDC 실측값을 비교합니다.")
+        timed = pj2.timeseries_data(df_pecvd, df_recipe)
+        left, right, last = st.columns([2, 1, 1])
+        param = left.selectbox("그래프 항목", pj2.TS_PARAMS, key="track_param")
+        start = right.number_input("시작부 제외 (초)", min_value=0, value=0, key="track_start")
+        end = last.number_input("종료부 제외 (초)", min_value=0, value=0, key="track_end")
+        runs = st.multiselect("Run 선택 (비우면 전체)", pj2.timeseries_wafer_list(timed),
+                              key="track_runs")
+        duration = timed.groupby("Run")["Elapsed"].transform("max")
+        keep = (timed["Elapsed"] >= start) & (timed["Elapsed"] <= duration - end)
+        if runs:
+            keep &= timed["Run"].isin(runs)
+        window = timed.loc[keep]
+        if window.empty:
+            st.warning("분석할 데이터가 없습니다. 제외 시간을 줄여 주세요.")
+            return
+        omitted = len(runs or timed["Run"].unique().tolist()) - window["Run"].nunique()
+        if omitted:
+            st.warning(f"시간 범위에 측정값이 없는 Run {omitted}개를 제외했습니다.")
+        summary = pj2.tracking_pro(window)
+        if summary.empty:
+            st.warning("유효한 설정값과 실측값 쌍이 없습니다.")
+            return
+        st.caption("기본 범위는 기존 전처리를 거친 Depo 전체입니다. 각 Run의 첫 측정과 마지막 측정을 기준으로 제외 시간을 적용합니다. "
+                   "한 Run에서 설정값이 바뀌면 설정값별로 나누어 집계합니다.")
+        view = summary.loc[summary["Parameter"] == param].copy()
+        unit = pj2.TS_UNITS[param]
+        if not view.empty:
+            if (view["N"] == 1).any():
+                st.info("측정값이 1개인 설정값이 있습니다. 표에서 N을 확인하고 8번 시계열 메뉴에서 전환 시점인지 확인하세요.")
+            view["label"] = "Run#" + view["WaferNo"]
+            repeated = view["label"].duplicated(keep=False)
+            view.loc[repeated, "label"] += " · " + view.loc[repeated, "Target"].astype(str)
+            a, b = st.columns(2)
+            fig = go.Figure()
+            for name, title, color, symbol in [
+                ("Target", "설정값", "#0f766e", "diamond-open"),
+                ("Mean", "실측 평균", "#2563eb", "circle")]:
+                fig.add_scatter(x=view["label"].tolist(), y=view[name].tolist(),
+                                name=title, mode="markers",
+                                marker=dict(color=color, symbol=symbol,
+                                            size=13 if name == "Target" else 7),
+                                hovertemplate="%{x}<br>%{y:.4f}<extra>"+title+"</extra>")
+            fig.update_layout(title=f"{param} 설정값과 실측 평균", yaxis_title=unit,
+                              legend=dict(orientation="h", y=1.13), height=370,
+                              margin=dict(t=100, b=85, l=45, r=15))
+            fig.update_xaxes(type="category", tickangle=-50)
+            a.plotly_chart(apply_plotly_style(fig), use_container_width=True)
+            relative = view["Error (%)"].notna().all()
+            metric = "Error (%)" if relative else "Bias"
+            fig = go.Figure(go.Bar(x=view["label"].tolist(), y=view[metric].tolist(),
+                            marker_color=["#c05a22" if v > 0 else "#167e85" for v in view[metric]],
+                            hovertemplate="%{x}<br>%{y:+.4f}<extra></extra>"))
+            fig.update_layout(title=f"{param} 설정값 대비 평균 편차",
+                              yaxis_title="상대오차 (%)" if relative else f"Bias ({unit})",
+                              height=370, margin=dict(t=100, b=85, l=45, r=15))
+            fig.update_xaxes(type="category", tickangle=-50)
+            fig.update_yaxes(zeroline=True, zerolinecolor="#65748b")
+            b.plotly_chart(apply_plotly_style(fig), use_container_width=True)
+        else:
+            st.info("선택한 항목에 유효한 측정값이 없습니다.")
+        st.subheader("Run별 추종 성능")
+        only = st.checkbox("표와 CSV에 그래프 항목만 표시", key="track_only")
+        table = view[summary.columns] if only else summary
+        st.caption("Bias = 실측 평균 − 설정값  |  Error (%) = Bias ÷ 설정값 × 100  |  "
+                   "RMSE = 각 시점 오차의 제곱 평균에 제곱근을 취한 값  |  N = 유효 측정 쌍 수")
+        st.caption("양수는 설정값 초과, 음수는 미달입니다. 온도(°C)와 설정값 0은 상대오차를 표시하지 않습니다. "
+                   "Bias와 RMSE의 단위는 Unit 열과 같습니다.")
+        st.dataframe(table.style.format({"Target":"{:g}", "Mean":"{:.4f}",
+                     "Bias":"{:+.4f}", "Error (%)":"{:+.4f}", "RMSE":"{:.4f}"},
+                     na_rep="—"), hide_index=True, use_container_width=True)
+        st.download_button("분석 결과 CSV 다운로드", table.to_csv(index=False).encode("utf-8-sig"),
+                           file_name="tracking_results.csv", mime="text/csv")
 
-        st.markdown(
-            """	
-            Cpk < 1.00: <br> 
-            규격 불량 발생 가능성이 높음. <br>
-            공정 안정화, 산포 축소, 평균 이동 조치가 필요함 <br> <br>
-            1.00 ≤ Cpk < 1.33: <br> 
-            최소한의 규격 충족 수준이나 여유가 부족함 <br> 
-            산포 관리와 중심 조정을 병행함<br> <br>
-            Cpk ≥ 1.33: <br> 
-            양호한 수준 <br>
-            (신규·핵심 공정은 1.50 이상을 목표로 삼기도 함) <br> 
-            ±3σ 외 특이값 이상치 = 0.03% 불량률 정도  <br> <br> 
-            Cp가 높고 Cpk가 낮음: <br> 
-            잠재 산포는 작으나 평균이 규격 중앙에서 치우친 상태이므로, <br> 
-            설비 셋업·보정으로 평균을 맞추는 것이 우선 <br>
-            """, unsafe_allow_html=True) 
 
-        # 1. 규격 허용오차 설정 (± 비율) Slider Bar
-        diff = st.slider(
-            "규격 허용오차 설정 (± 비율)",
-            min_value=0.01,
-            max_value=0.05,
-            value=0.02,
-            step=0.01
-        )
+    # elif menu == menus[4]:
+    #     st.markdown("### Cpk(설비품질지수, Process Capability Index)")
 
-        # 2. Cpk 계산 및 데이터 출력
-        df_cpk = pj2.cpk_pro(df_recipe, diff)
+    #     st.markdown(
+    #         """	
+    #         Cpk < 1.00: <br> 
+    #         규격 불량 발생 가능성이 높음. <br>
+    #         공정 안정화, 산포 축소, 평균 이동 조치가 필요함 <br> <br>
+    #         1.00 ≤ Cpk < 1.33: <br> 
+    #         최소한의 규격 충족 수준이나 여유가 부족함 <br> 
+    #         산포 관리와 중심 조정을 병행함<br> <br>
+    #         Cpk ≥ 1.33: <br> 
+    #         양호한 수준 <br>
+    #         (신규·핵심 공정은 1.50 이상을 목표로 삼기도 함) <br> 
+    #         ±3σ 외 특이값 이상치 = 0.03% 불량률 정도  <br> <br> 
+    #         Cp가 높고 Cpk가 낮음: <br> 
+    #         잠재 산포는 작으나 평균이 규격 중앙에서 치우친 상태이므로, <br> 
+    #         설비 셋업·보정으로 평균을 맞추는 것이 우선 <br>
+    #         """, unsafe_allow_html=True) 
+
+    #     # 1. 규격 허용오차 설정 (± 비율) Slider Bar
+    #     diff = st.slider(
+    #         "규격 허용오차 설정 (± 비율)",
+    #         min_value=0.01,
+    #         max_value=0.05,
+    #         value=0.02,
+    #         step=0.01
+    #     )
+
+    #     # 2. Cpk 계산 및 데이터 출력
+    #     df_cpk = pj2.cpk_pro(df_recipe, diff)
         
-        # 3. Cpk 구간별 색상 지정
-        def color_cpk(row):
-            if row["Cpk"] >= 1.33:
-                color = "blue"
-            elif row["Cpk"] >= 1.00:
-                color = "green"
-            else:
-                color = "red"
+    #     # 3. Cpk 구간별 색상 지정
+    #     def color_cpk(row):
+    #         if row["Cpk"] >= 1.33:
+    #             color = "blue"
+    #         elif row["Cpk"] >= 1.00:
+    #             color = "green"
+    #         else:
+    #             color = "red"
         
-            return [f"color: {color}"] * len(row)
+    #         return [f"color: {color}"] * len(row)
         
-        # 4. 건수 및 색상이 적용된 DataFrame 출력
-        # [Before]
-        # st.write("건수", len(df_cpk))
-        # st.dataframe(df_cpk)
+    #     # 4. 건수 및 색상이 적용된 DataFrame 출력
+    #     # [Before]
+    #     # st.write("건수", len(df_cpk))
+    #     # st.dataframe(df_cpk)
         
-        # [After]
-        st.write("건수", len(df_cpk))                     #----std는 소수점 3자리, cpk는 소수점 2자리----
-        st.dataframe(
-            df_cpk.rename(columns={"cp": "Cp", "cpk": "Cpk"}).style.apply(color_cpk, axis=1)
-                        .format({
-                            "std": "{:.3f}",
-                            "Cp": "{:.2f}",
-                            "k": "{:.2f}",
-                            "Cpk": "{:.2f}"
-                        }, na_rep="-")
-        )
+    #     # [After]
+    #     st.write("건수", len(df_cpk))                     #----std는 소수점 3자리, cpk는 소수점 2자리----
+    #     st.dataframe(
+    #         df_cpk.rename(columns={"cp": "Cp", "cpk": "Cpk"}).style.apply(color_cpk, axis=1)
+    #                     .format({
+    #                         "std": "{:.3f}",
+    #                         "Cp": "{:.2f}",
+    #                         "k": "{:.2f}",
+    #                         "Cpk": "{:.2f}"
+    #                     }, na_rep="-")
+    #     )
 
     # [추가] 6. 레시피 상관계수
     elif menu == menus[5]:
