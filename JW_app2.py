@@ -19,6 +19,9 @@ import matplotlib.pyplot as plt
 import plotly.express as px
 import plotly.graph_objects as go 
 # pip install plotly
+
+import matplotlib.font_manager as fm
+import os
 import platform
 
 # OS별 한글 폰트 자동 설정
