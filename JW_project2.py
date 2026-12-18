@@ -391,94 +391,113 @@ def anova_result_plot(result, target, alpha=0.05):
 af_sorted=anova_pro(df_waf, 'Prerun1')
 '''
 
-# %% cpk
 
-def cpk_pro(df_recipe, diff):           # diff는 공정 recipe 값과 실제 flow 값 간의 차이 / df로 쓰면 F9가 안되니 df_recipe로 선언!
+    # %% 5. 설비 재현성 분석
+def tracking_pro(df_recipe):
+    """Compare simultaneous setpoints and readbacks per wafer and target."""
+    cols = ['WaferNo', 'Parameter', 'Unit', 'Target', 'Mean', 'Bias',
+            'Error (%)', 'RMSE', 'N']
+    rows = []
+    for param in TS_PARAMS:
+        sp, pv = 'rep_' + param, 'flow_' + param
+        pairs = df_recipe[['WaferNo', sp, pv]].copy()
+        for col in (sp, pv):
+            pairs[col] = pd.to_numeric(pairs[col], errors='coerce')
+        pairs = pairs.replace([np.inf, -np.inf], np.nan).dropna()
+        for (wafer, target), group in pairs.groupby(['WaferNo', sp], sort=False):
+            actual = group[pv].astype(float)
+            residual = actual - float(target)
+            bias = residual.mean()
+            relative = 100 * bias / target if target != 0 and param != 'Temp' else np.nan
+            rows.append([str(wafer), param, TS_UNITS[param], target, actual.mean(),
+                         bias, relative, np.sqrt((residual ** 2).mean()), len(group)])
+    return pd.DataFrame(rows, columns=cols)
+# def cpk_pro(df_recipe, diff):           # diff는 공정 recipe 값과 실제 flow 값 간의 차이 / df로 쓰면 F9가 안되니 df_recipe로 선언!
 
-    def calc_cpk(sr_mean, sr_std, sr_count, usl, lsl):
-    # 표준편차가 0, NaN 또는 표본 부족인 경우
-        if pd.isna(sr_std) or sr_std == 0 or sr_count < 2 or usl <= lsl:
-            cp = float('nan')
-            k = float('nan')
-            cpk = float('nan')
+#     def calc_cpk(sr_mean, sr_std, sr_count, usl, lsl):
+#     # 표준편차가 0, NaN 또는 표본 부족인 경우
+#         if pd.isna(sr_std) or sr_std == 0 or sr_count < 2 or usl <= lsl:
+#             cp = float('nan')
+#             k = float('nan')
+#             cpk = float('nan')
 
-        else:
-            # 규격 중심값
-            center = (usl + lsl) / 2
+#         else:
+#             # 규격 중심값
+#             center = (usl + lsl) / 2
 
-            # Cp : 잠재 공정능력지수
-            cp = (usl - lsl) / (6 * sr_std)
+#             # Cp : 잠재 공정능력지수
+#             cp = (usl - lsl) / (6 * sr_std)
 
-            # K : 평균 중심 치우침도
-            k = abs(sr_mean - center) / ((usl - lsl) / 2)
+#             # K : 평균 중심 치우침도
+#             k = abs(sr_mean - center) / ((usl - lsl) / 2)
 
-            # Cpk : 실제 공정능력지수
-            cpu = (usl - sr_mean) / (3 * sr_std)
-            cpl = (sr_mean - lsl) / (3 * sr_std)
-            cpk = min(cpu, cpl)
+#             # Cpk : 실제 공정능력지수
+#             cpu = (usl - sr_mean) / (3 * sr_std)
+#             cpl = (sr_mean - lsl) / (3 * sr_std)
+#             cpk = min(cpu, cpl)
 
-        return cp, k, cpk
+#         return cp, k, cpk
     
-    cols = df_recipe.columns
-    li_rep = [ x for x in cols if 'rep' in x] 
-    li_flow = [ x for x in cols if 'flow' in x] 
+#     cols = df_recipe.columns
+#     li_rep = [ x for x in cols if 'rep' in x] 
+#     li_flow = [ x for x in cols if 'flow' in x] 
     
-    result_group = []
-    for key_rep, df_rep in df_recipe.groupby(li_rep):
-        result_group.append(list(key_rep))
-        # print(key_rep, len(df_rep))
+#     result_group = []
+#     for key_rep, df_rep in df_recipe.groupby(li_rep):
+#         result_group.append(list(key_rep))
+#         # print(key_rep, len(df_rep))
         
-    results = []
-    for sp_col, act_col in zip(li_rep, li_flow):     # li_rep과 li_flow는 열 개수 같으므로 묶을 수 있고, 그걸로 sp_col, act_col 불러옴
-        # Setpoint가 유효한 행 기준 예시
-        sub = df_recipe[['WaferNo', sp_col, act_col]].dropna() # null 값 혹시라도 있으면 dropna로 처리
-        sp_col_unique = sub[sp_col].unique()         # recipe 기준) recipe의 unique 값을 찾는 것 
-        print(sp_col_unique)
-        # ['rep_Si2H6', 'rep_N2O', 'rep_TN2', 'rep_Pressure', 'rep_Power', 'rep_Temp'] ← col_uniq
+#     results = []
+#     for sp_col, act_col in zip(li_rep, li_flow):     # li_rep과 li_flow는 열 개수 같으므로 묶을 수 있고, 그걸로 sp_col, act_col 불러옴
+#         # Setpoint가 유효한 행 기준 예시
+#         sub = df_recipe[['WaferNo', sp_col, act_col]].dropna() # null 값 혹시라도 있으면 dropna로 처리
+#         sp_col_unique = sub[sp_col].unique()         # recipe 기준) recipe의 unique 값을 찾는 것 
+#         print(sp_col_unique)
+#         # ['rep_Si2H6', 'rep_N2O', 'rep_TN2', 'rep_Pressure', 'rep_Power', 'rep_Temp'] ← col_uniq
         
-        for col_uniq in sp_col_unique:
-            sr_t = sub[sub[sp_col]==col_uniq][act_col] # serise,             sr_t는 1개의 열
-            sr_wf = sub[sub[sp_col]==col_uniq]['WaferNo'] # serise
-            if len(sr_wf.unique())==1 :
-                wf = sr_wf.to_list()[0]
-            else : 
-                wf = 'multi'
-            print(sp_col_unique, len(sr_wf.unique()))
+#         for col_uniq in sp_col_unique:
+#             sr_t = sub[sub[sp_col]==col_uniq][act_col] # serise,             sr_t는 1개의 열
+#             sr_wf = sub[sub[sp_col]==col_uniq]['WaferNo'] # serise
+#             if len(sr_wf.unique())==1 :
+#                 wf = sr_wf.to_list()[0]
+#             else : 
+#                 wf = 'multi'
+#             print(sp_col_unique, len(sr_wf.unique()))
         
-            # 예시 규격 폭 (항목별 실제 스펙/허용오차로 변경 필요)
-            target = col_uniq 
-            tol = abs(target) * diff
-            usl = target + tol
-            lsl = target - tol
+#             # 예시 규격 폭 (항목별 실제 스펙/허용오차로 변경 필요)
+#             target = col_uniq 
+#             tol = abs(target) * diff
+#             usl = target + tol
+#             lsl = target - tol
             
-            sr_mean=int(sr_t.mean())                                    # sr_t는 1개의 열
-            sr_std=float(f'{sr_t.std(ddof=1):.4f}')
-            sr_count=int(sr_t.count())
+#             sr_mean=int(sr_t.mean())                                    # sr_t는 1개의 열
+#             sr_std=float(f'{sr_t.std(ddof=1):.4f}')
+#             sr_count=int(sr_t.count())
             
-            #--------- 이 부분 추가 cpk → cp, cpk, k ---------------------------  
-            #↓       ↓      
-            cp, k, cpk = calc_cpk(sr_mean, sr_std, sr_count, usl, lsl)
+#             #--------- 이 부분 추가 cpk → cp, cpk, k ---------------------------  
+#             #↓       ↓      
+#             cp, k, cpk = calc_cpk(sr_mean, sr_std, sr_count, usl, lsl)
             
-            results.append({
-            # "setpoint_tag": sp_col,
-            "actual_tag": act_col,
-            "target_ref": int(target),
-            "WaferNo": wf,
-            "lsl": int(lsl),
-            "usl": int(usl),
-            "mean": sr_mean,
-            "std": sr_std,
-            "count": sr_count,
-            "cp": float(f'{cp:.2f}'),       # 추가
-            "k": k,                         # 추가
-            "cpk": float(f'{cpk:.2f}'),
-            })
-            # -----------------------------------------------------------------
+#             results.append({
+#             # "setpoint_tag": sp_col,
+#             "actual_tag": act_col,
+#             "target_ref": int(target),
+#             "WaferNo": wf,
+#             "lsl": int(lsl),
+#             "usl": int(usl),
+#             "mean": sr_mean,
+#             "std": sr_std,
+#             "count": sr_count,
+#             "cp": float(f'{cp:.2f}'),       # 추가
+#             "k": k,                         # 추가
+#             "cpk": float(f'{cpk:.2f}'),
+#             })
+#             # -----------------------------------------------------------------
 
-    df_cpk = pd.DataFrame(results)
-    df_cpk = df_cpk.sort_values(by="cpk", ascending=False)
-    print(df_cpk)
-    return df_cpk
+#     df_cpk = pd.DataFrame(results)
+#     df_cpk = df_cpk.sort_values(by="cpk", ascending=False)
+#     print(df_cpk)
+#     return df_cpk
 
 # %% 7. OLS
 def OLS_pro(df_recipe, target) : 
@@ -1301,4 +1320,3 @@ def low_thickness_angle_plot(result):
     ax.set_axisbelow(True)
     fig.tight_layout()
     return fig
-
